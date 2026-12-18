@@ -14,5 +14,6 @@ test("package metadata exposes the npx executable and supported runtime", async 
   assert.equal(pkg.engines.npm, ">=11.15.0");
   assert.ok(pkg.files.includes("bin/"));
   assert.ok(pkg.files.includes("lib/"));
+  assert.ok(pkg.files.includes("CHANGELOG.md"));
   assert.equal(pkg.files.includes("test/"), false);
 });

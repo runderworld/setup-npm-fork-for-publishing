@@ -2,6 +2,8 @@
 
 An interactive CLI for preparing a GitHub fork to publish a scoped npm package with GitHub Actions Trusted Publishing.
 
+See [CHANGELOG.md](CHANGELOG.md) for the history of all published versions.
+
 ## Requirements
 
 - Node.js 22.14 or newer and npm 11.15 or newer
