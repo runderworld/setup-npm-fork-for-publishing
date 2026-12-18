@@ -1,0 +1,52 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { parse } from "yaml";
+import { createConfig, renderCopilotInstructions, renderPublishWorkflow } from "../lib/templates.js";
+
+const config = createConfig({
+  upstream: "upstream/project",
+  fork: "runderworld/project",
+  npmPackage: "@runderworld/project",
+  defaultBranch: "master",
+  packageDirectory: "packages/core",
+  testScript: "test:ci",
+  majorBranches: { 2: "2.x" }
+});
+
+const pins = {
+  checkout: "a".repeat(40),
+  setupNode: "b".repeat(40),
+  uploadArtifact: "c".repeat(40),
+  downloadArtifact: "d".repeat(40)
+};
+
+test("workflow accepts base and release versions and publishes only after tests", () => {
+  const workflow = renderPublishWorkflow(config, pins);
+  const parsed = parse(workflow);
+  assert.deepEqual(Object.keys(parsed.on.workflow_dispatch.inputs), ["base_version", "version"]);
+  assert.equal(parsed.on.workflow_dispatch.inputs.base_version.required, true);
+  assert.equal(parsed.on.workflow_dispatch.inputs.version.required, true);
+  assert.equal(parsed.jobs.test.permissions["id-token"], undefined);
+  assert.equal(parsed.jobs.publish.permissions["id-token"], "write");
+  assert.match(workflow, /base_version:/);
+  assert.match(workflow, /version:/);
+  assert.match(workflow, /npm run "\$TEST_SCRIPT"/);
+  assert.match(workflow, /needs: test/);
+  assert.match(workflow, /id-token: write/);
+  assert.match(workflow, /npm publish \.\/dist\/\*\.tgz --provenance --access public --ignore-scripts/);
+  assert.match(workflow, /version must match the requested release version/);
+  assert.match(workflow, /copilot\/release-/);
+  const actionRefs = workflow.match(/^\s+- uses: .+$/gm);
+  assert.ok(actionRefs.length >= 5);
+  for (const actionRef of actionRefs) assert.match(actionRef, /@[a-f0-9]{40}$/);
+  assert.doesNotMatch(workflow, /NPM_TOKEN/);
+});
+
+test("Copilot instructions prohibit extra placeholders and local publishing", () => {
+  const instructions = renderCopilotInstructions(config);
+  assert.match(instructions, /only setup placeholder is `0\.0\.0`/);
+  assert.match(instructions, /Do not publish from the local machine/);
+  assert.match(instructions, /@runderworld\/setup-npm-fork-for-publishing@latest release/);
+  assert.match(instructions, /npm trust revoke/);
+  assert.match(instructions, /"2": "2\.x"/);
+});

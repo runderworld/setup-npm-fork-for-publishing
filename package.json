@@ -1,0 +1,39 @@
+{
+  "name": "@runderworld/setup-npm-fork-for-publishing",
+  "version": "1.0.0",
+  "description": "Set up a GitHub fork for scoped npm publishing with trusted publishing",
+  "type": "module",
+  "bin": {
+    "setup-npm-fork-for-publishing": "./bin/cli.js"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22.14.0",
+    "npm": ">=11.15.0"
+  },
+  "scripts": {
+    "test": "node --test",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-lines=95 --test-coverage-functions=95 --test-coverage-branches=75"
+  },
+  "devDependencies": {
+    "yaml": "^2.9.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/runderworld/setup-npm-fork-for-publishing.git"
+  },
+  "bugs": {
+    "url": "https://github.com/runderworld/setup-npm-fork-for-publishing/issues"
+  },
+  "homepage": "https://github.com/runderworld/setup-npm-fork-for-publishing#readme",
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "license": "MIT"
+}
