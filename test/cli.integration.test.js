@@ -209,7 +209,7 @@ test("release validates the pushed branch, dispatches with both versions, and wa
   const { repository } = await createReleaseRepository(directory);
 
   const fake = await makeFakeTools(directory);
-  const result = runCli(repository, ["release", "--base-version", "2.3.3", "--version", "2.3.4"], "\n", fake.env);
+  const result = runCli(repository, ["release", "--base-version", "2.3.3", "--publish-version", "2.3.4"], "\n", fake.env);
 
   assert.equal(result.status, 0, result.stderr || result.stdout);
   const calls = readCallsSync(fake.env.FAKE_CALLS, readFileSync);
@@ -227,7 +227,7 @@ test("release refuses a missing or mismatched remote release branch", async (t) 
   const directory = await temporaryDirectory(t);
   const { repository } = await createReleaseRepository(directory, { packageVersion: "2.3.5" });
   const fake = await makeFakeTools(directory);
-  const mismatch = runCli(repository, ["release", "--base-version", "2.3.3", "--version", "2.3.4"], "\n", fake.env);
+  const mismatch = runCli(repository, ["release", "--base-version", "2.3.3", "--publish-version", "2.3.4"], "\n", fake.env);
 
   assert.notEqual(mismatch.status, 0);
   assert.match(mismatch.stderr, /expected 2\.3\.4/);
@@ -238,7 +238,7 @@ test("release cancellation and missing branch do not dispatch a workflow", async
   const directory = await temporaryDirectory(t);
   const { repository } = await createReleaseRepository(directory);
   const fake = await makeFakeTools(directory);
-  const cancelled = runCli(repository, ["release", "--base-version", "2.3.3", "--version", "2.3.4"], "n\n", fake.env);
+  const cancelled = runCli(repository, ["release", "--base-version", "2.3.3", "--publish-version", "2.3.4"], "n\n", fake.env);
 
   assert.equal(cancelled.status, 0, cancelled.stderr || cancelled.stdout);
   assert.equal(readCallsSync(fake.env.FAKE_CALLS, readFileSync).some((call) => call.command === "gh" && call.args[0] === "workflow"), false);
@@ -247,7 +247,7 @@ test("release cancellation and missing branch do not dispatch a workflow", async
   t.after(() => rm(missingDirectory, { recursive: true, force: true }));
   const missing = await createReleaseRepository(missingDirectory, { includeReleaseBranch: false });
   const missingFake = await makeFakeTools(missingDirectory);
-  const failed = runCli(missing.repository, ["release", "--base-version", "2.3.3", "--version", "2.3.4"], "\n", missingFake.env);
+  const failed = runCli(missing.repository, ["release", "--base-version", "2.3.3", "--publish-version", "2.3.4"], "\n", missingFake.env);
 
   assert.notEqual(failed.status, 0);
   assert.equal(readCallsSync(missingFake.env.FAKE_CALLS, readFileSync).some((call) => call.command === "gh" && call.args[0] === "workflow"), false);
@@ -256,7 +256,7 @@ test("release cancellation and missing branch do not dispatch a workflow", async
 test("release rejects invalid versions before dispatching", async (t) => {
   const directory = await temporaryDirectory(t);
   const fake = await makeFakeTools(directory);
-  const result = runCli(directory, ["release", "--base-version", "2.3.4", "--version", "2.3.3"], "\n", fake.env);
+  const result = runCli(directory, ["release", "--base-version", "2.3.4", "--publish-version", "2.3.3"], "\n", fake.env);
 
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /must be greater than the base version/);
@@ -267,13 +267,16 @@ test("release rejects invalid versions before dispatching", async (t) => {
 test("release validates its CLI options and stable-version format", async (t) => {
   const directory = await temporaryDirectory(t);
   const fake = await makeFakeTools(directory);
-  const missing = runCli(directory, ["release", "--version", "2.3.4"], "", fake.env);
+  const missing = runCli(directory, ["release", "--publish-version", "2.3.4"], "", fake.env);
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /Usage:/);
-  const unknown = runCli(directory, ["release", "--base-version", "2.3.3", "--version", "2.3.4", "--force", "yes"], "", fake.env);
+  const legacyOption = runCli(directory, ["release", "--base-version", "2.3.3", "--version", "2.3.4"], "", fake.env);
+  assert.notEqual(legacyOption.status, 0);
+  assert.match(legacyOption.stderr, /Unknown option: --version/);
+  const unknown = runCli(directory, ["release", "--base-version", "2.3.3", "--publish-version", "2.3.4", "--force", "yes"], "", fake.env);
   assert.notEqual(unknown.status, 0);
   assert.match(unknown.stderr, /Unknown option: --force/);
-  const prerelease = runCli(directory, ["release", "--base-version", "2.3.3", "--version", "2.3.4-rc.1"], "", fake.env);
+  const prerelease = runCli(directory, ["release", "--base-version", "2.3.3", "--publish-version", "2.3.4-rc.1"], "", fake.env);
   assert.notEqual(prerelease.status, 0);
   assert.match(prerelease.stderr, /stable semantic version/);
 });
@@ -282,7 +285,7 @@ test("release reports dispatch success without claiming completion when run ID i
   const directory = await temporaryDirectory(t);
   const { repository } = await createReleaseRepository(directory);
   const fake = await makeFakeTools(directory, { noRunUrl: true });
-  const result = runCli(repository, ["release", "--base-version", "2.3.3", "--version", "2.3.4"], "\n", fake.env);
+  const result = runCli(repository, ["release", "--base-version", "2.3.3", "--publish-version", "2.3.4"], "\n", fake.env);
 
   assert.equal(result.status, 0, result.stderr || result.stdout);
   assert.match(result.stdout, /Check GitHub Actions/);

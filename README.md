@@ -35,7 +35,7 @@ Use Copilot or another coding workflow to create and push a branch named `copilo
 ```sh
 npx @runderworld/setup-npm-fork-for-publishing release \
   --base-version 2.3.3 \
-  --version 2.3.4
+  --publish-version 2.3.4
 ```
 
 The release command verifies the pushed branch and package version, configures npm Trusted Publishing for the exact generated workflow when needed, dispatches the workflow, and waits for its result. The workflow runs package tests without OIDC permission, then publishes the packed artifact with provenance only after the tests pass.

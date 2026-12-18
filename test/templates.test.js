@@ -47,7 +47,7 @@ test("Copilot instructions prohibit extra placeholders and local publishing", ()
   assert.match(instructions, /only setup placeholder is exactly `0\.0\.0`/);
   assert.match(instructions, /never publish a placeholder prerelease such as `0\.0\.0-stage`/);
   assert.match(instructions, /Do not publish from the local machine/);
-  assert.match(instructions, /@runderworld\/setup-npm-fork-for-publishing@latest release/);
+  assert.match(instructions, /@runderworld\/setup-npm-fork-for-publishing@latest release --base-version <base-version> --publish-version <new-version>/);
   assert.match(instructions, /npm trust revoke/);
   assert.match(instructions, /"2": "2\.x"/);
 });

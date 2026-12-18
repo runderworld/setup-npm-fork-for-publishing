@@ -114,7 +114,7 @@ function readConfigFile(repoPath) {
 
 function parseOptions(args) {
   const options = {};
-  const allowed = new Set(["--base-version", "--version"]);
+  const allowed = new Set(["--base-version", "--publish-version"]);
   for (let index = 0; index < args.length; index += 1) {
     const key = args[index];
     if (!key.startsWith("--")) throw new Error(`Unexpected argument: ${key}`);
@@ -257,11 +257,11 @@ async function setup() {
 async function release(args) {
   checkPrerequisites();
   const options = parseOptions(args);
-  if (!options["--base-version"] || !options["--version"]) {
-    throw new Error("Usage: setup-npm-fork-for-publishing release --base-version <version> --version <version>");
+  if (!options["--base-version"] || !options["--publish-version"]) {
+    throw new Error("Usage: setup-npm-fork-for-publishing release --base-version <version> --publish-version <version>");
   }
   const baseVersion = options["--base-version"];
-  const version = options["--version"];
+  const version = options["--publish-version"];
   if (compareVersions(baseVersion, version) >= 0) {
     throw new Error("The new release version must be greater than the base version.");
   }
@@ -328,7 +328,7 @@ function printHelp() {
 Usage:
   npx @runderworld/setup-npm-fork-for-publishing setup
   npx @runderworld/setup-npm-fork-for-publishing trust
-  npx @runderworld/setup-npm-fork-for-publishing release --base-version <version> --version <version>
+  npx @runderworld/setup-npm-fork-for-publishing release --base-version <version> --publish-version <version>
 
 The setup flow creates/configures a GitHub fork, publishes only the npm placeholder version 0.0.0, and immediately configures Trusted Publishing.
 The first successful OIDC publish must happen within 48 hours. Use "trust" after revoking an expired publisher.
