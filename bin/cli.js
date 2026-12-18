@@ -72,6 +72,14 @@ function checkPrerequisites({ npmRequired = true } = {}) {
   }
 }
 
+function checkCopilotAgentSupport() {
+  const output = execute("gh", ["--version"], { capture: true });
+  const version = /\bgh version (\d+\.\d+\.\d+)/.exec(output)?.[1];
+  if (!version || compareVersions(version, "2.80.0") < 0) {
+    throw new Error(`GitHub CLI >=2.80.0 is required for automatic Copilot backport tasks (found ${version ?? "an unknown version"}).`);
+  }
+}
+
 function prompt(question, defaultValue = "") {
   const suffix = defaultValue ? ` [${defaultValue}]` : "";
   stdout.write(`${question}${suffix}: `);
@@ -256,26 +264,62 @@ async function setup() {
 
 async function release(args) {
   checkPrerequisites();
-  const options = parseOptions(args);
+  let options = parseOptions(args);
   const repoPath = process.cwd();
+  const hasPreparedBranchOptions = options["--base-version"] !== undefined;
+  let hasPullRequestOptions = options["--pr"] !== undefined || options["--source-branch"] !== undefined;
+  let config;
+  if (hasPreparedBranchOptions && hasPullRequestOptions) {
+    throw new Error("Use either --base-version or the --pr/--source-branch options, not both.");
+  }
+  if (!hasPreparedBranchOptions) {
+    config = await readConfigFile(repoPath);
+    validateRepoSlug(config.fork);
+    validateRepoSlug(config.upstream);
+    validatePackageName(config.npmPackage);
+    if (!hasPullRequestOptions) {
+      console.log(`\nPrepare a release from an upstream pull request in ${config.upstream}.`);
+    }
+    if (!options["--pr"]) {
+      options["--pr"] = await askRequired("Upstream pull request number", "", (value) => {
+        if (!/^[1-9]\d*$/.test(value)) throw new Error("Enter a positive pull request number.");
+        return value;
+      });
+      hasPullRequestOptions = true;
+    }
+    if (!options["--source-branch"]) {
+      const branches = Object.values(config.majorBranches ?? {});
+      if (branches.length) console.log(`Configured upstream branches: ${branches.join(", ")}`);
+      const defaultBranch = branches.length === 1 ? branches[0] : "";
+      options["--source-branch"] = await askRequired("Upstream source branch", defaultBranch, (value) => {
+        execute("git", ["check-ref-format", "--branch", value], { cwd: repoPath, capture: true });
+        return value;
+      });
+    }
+    if (!options["--publish-version"]) {
+      options["--publish-version"] = await askRequired("Stable version to publish", "", (value) => {
+        if (compareVersions("0.0.0", value) >= 0) {
+          throw new Error("Enter a stable version greater than 0.0.0.");
+        }
+        return value;
+      });
+    }
+  }
+
   const version = options["--publish-version"];
   if (!version) {
     throw new Error("Usage: release --pr <upstream-pr-number> --source-branch <branch> --publish-version <version>");
   }
 
-  const hasPreparedBranchOptions = options["--base-version"] !== undefined;
-  const hasPullRequestOptions = options["--pr"] !== undefined || options["--source-branch"] !== undefined;
+  hasPullRequestOptions = options["--pr"] !== undefined || options["--source-branch"] !== undefined;
   if (hasPreparedBranchOptions && hasPullRequestOptions) {
     throw new Error("Use either --base-version or the --pr/--source-branch options, not both.");
   }
   if (hasPullRequestOptions) {
-    if (!options["--pr"] || !options["--source-branch"]) {
-      throw new Error("Usage: setup-npm-fork-for-publishing release --pr <upstream-pr-number> --source-branch <branch> --publish-version <version>");
-    }
     if (compareVersions("0.0.0", version) >= 0) {
       throw new Error("The requested publish version must be a stable version greater than 0.0.0.");
     }
-    const config = await readConfigFile(repoPath);
+    config ??= await readConfigFile(repoPath);
     validateRepoSlug(config.fork);
     validateRepoSlug(config.upstream);
     validatePackageName(config.npmPackage);
@@ -298,7 +342,7 @@ async function release(args) {
   if (compareVersions(baseVersion, version) >= 0) {
     throw new Error("The new release version must be greater than the base version.");
   }
-  const config = await readConfigFile(repoPath);
+  config = await readConfigFile(repoPath);
   validateRepoSlug(config.fork);
   validateRepoSlug(config.upstream);
   validatePackageName(config.npmPackage);
@@ -394,6 +438,31 @@ async function preparePullRequestRelease({ config, pullRequestNumber, sourceBran
       console.log(`Agent worktree: ${releaseWorktree}`);
       return null;
     }
+    const agentBackport = await readAgentBackportTask(releaseWorktree);
+    if (agentBackport) {
+      if (agentBackport.baseCommit !== execute("git", ["rev-parse", sourceRef], { cwd: repoPath, capture: true })) {
+        throw new Error(`Upstream/${sourceBranch} changed after the Copilot task started. Review the source changes and start a new backport.`);
+      }
+      const agentRef = `refs/remotes/origin/${agentBackport.baseBranch}`;
+      execute("git", ["fetch", "--no-tags", "origin", `+refs/heads/${agentBackport.baseBranch}:${agentRef}`], { cwd: repoPath });
+      const agentCommit = execute("git", ["rev-parse", agentRef], { cwd: repoPath, capture: true });
+      if (agentCommit === agentBackport.baseCommit) {
+        console.log(`\nThe Copilot backport is not merged into ${config.fork}/${agentBackport.baseBranch} yet.`);
+        console.log("Review and merge the agent's pull request, then rerun this same release command.");
+        return null;
+      }
+      if (tryExecute("git", ["merge-base", "--is-ancestor", agentBackport.baseCommit, agentRef], { cwd: repoPath }) === null) {
+        throw new Error(`The Copilot backport branch ${agentBackport.baseBranch} no longer descends from its recorded source commit.`);
+      }
+      const worktreeChanges = execute("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: releaseWorktree, capture: true })
+        .split(/\r?\n/)
+        .filter((line) => line && !line.endsWith(" .copilot-backport-task.md"));
+      if (worktreeChanges.length) {
+        throw new Error(`The release worktree has local changes; review or remove them before syncing the merged Copilot backport: ${releaseWorktree}`);
+      }
+      execute("git", ["reset", "--hard", agentRef], { cwd: releaseWorktree });
+      console.log(`\nFound the merged Copilot backport on ${config.fork}/${agentBackport.baseBranch}.`);
+    }
     if (tryExecute("git", ["merge-base", "--is-ancestor", sourceRef, releaseBranch], { cwd: releaseWorktree }) === null) {
       throw new Error(`The reviewed release branch is not based on upstream/${sourceBranch}. Abort it and prepare the release again.`);
     }
@@ -405,7 +474,8 @@ async function preparePullRequestRelease({ config, pullRequestNumber, sourceBran
 
   console.log(`\nPreparing ${config.npmPackage}@${version} from ${config.upstream}#${pullRequestNumber}`);
   console.log(`Rebase PR changes onto upstream/${sourceBranch}; release worktree: ${worktreePath}.`);
-  if (!await confirm("Create and push this release branch?", true)) return null;
+  console.log("If the rebase conflicts, the CLI will start a GitHub Copilot backport task for review.");
+  if (!await confirm("Start preparing this release?", true)) return null;
 
   const alreadyIncluded = pullRequest.merged_at && baseRef === sourceBranch;
   execute("git", ["worktree", "add", "-b", releaseBranch, worktreePath, alreadyIncluded ? sourceRef : pullRef], { cwd: repoPath });
@@ -416,17 +486,38 @@ async function preparePullRequestRelease({ config, pullRequestNumber, sourceBran
     try {
       execute("git", ["rebase", "--onto", sourceRef, mergeBase], { cwd: worktreePath });
     } catch (error) {
+      checkCopilotAgentSupport();
+      const baseCommit = execute("git", ["rev-parse", sourceRef], { cwd: repoPath, capture: true });
+      const agentBaseBranch = `copilot/backport-${version}`;
+      const remoteAgentBranch = tryExecute("git", [
+        "ls-remote", "--heads", "origin", `refs/heads/${agentBaseBranch}`
+      ], { cwd: repoPath });
+      if (remoteAgentBranch) {
+        throw new Error(`Remote backport branch already exists: origin/${agentBaseBranch}`);
+      }
+      execute("git", ["rebase", "--abort"], { cwd: worktreePath });
+      execute("git", ["reset", "--hard", sourceRef], { cwd: worktreePath });
       await writeBackportTask({
         worktreePath,
         config,
         pullRequestNumber,
         sourceBranch,
         version,
-        baseVersion
+        baseVersion,
+        agentBaseBranch,
+        baseCommit
       });
+      execute("git", ["push", "origin", `${sourceRef}:refs/heads/${agentBaseBranch}`], { cwd: repoPath });
+      const taskFile = join(worktreePath, ".copilot-backport-task.md");
+      const taskResult = execute("gh", [
+        "agent-task", "create", "--from-file", taskFile,
+        "--repo", config.fork,
+        "--base", agentBaseBranch
+      ], { cwd: repoPath, capture: true });
       console.log(`\nThe PR does not rebase cleanly onto ${sourceBranch}; no publish workflow was dispatched.`);
-      console.log(`A conflict-resolution worktree and agent task are ready at ${worktreePath}.`);
-      console.log("Have your coding agent resolve the backport, review its changes, then rerun this same release command.");
+      console.log(`GitHub Copilot is preparing the backport against ${config.fork}/${agentBaseBranch}.`);
+      if (taskResult) console.log(taskResult);
+      console.log("Review and merge its pull request, then rerun this same release command to finalize and publish.");
       return null;
     }
   }
@@ -472,15 +563,27 @@ async function hasRebaseInProgress(worktreePath) {
   return false;
 }
 
-async function writeBackportTask({ worktreePath, config, pullRequestNumber, sourceBranch, version, baseVersion }) {
+async function writeBackportTask({
+  worktreePath,
+  config,
+  pullRequestNumber,
+  sourceBranch,
+  version,
+  baseVersion,
+  agentBaseBranch,
+  baseCommit
+}) {
   const taskFile = join(worktreePath, ".copilot-backport-task.md");
-  const task = `# Backport upstream pull request ${pullRequestNumber}
+  const taskMetadata = agentBaseBranch && baseCommit
+    ? `<!-- copilot-backport-base: ${agentBaseBranch} ${baseCommit} -->\n\n`
+    : "";
+  const task = `${taskMetadata}# Backport upstream pull request ${pullRequestNumber}
 
-Backport the behavior of https://github.com/${config.upstream}/pull/${pullRequestNumber} onto the \`${sourceBranch}\` release line in this worktree. The target release version is \`${version}\`; its base package version is \`${baseVersion}\`.
+Backport the behavior of https://github.com/${config.upstream}/pull/${pullRequestNumber} onto the \`${sourceBranch}\` release line. The target release version is \`${version}\`; its base package version is \`${baseVersion}\`.
 
-The CLI attempted to rebase the PR and left the worktree in a rebase conflict. Inspect the PR commits and diff in the \`upstream/pull-${pullRequestNumber}\` ref, then resolve the conflict or implement the equivalent fix appropriate for this older branch. Preserve the target branch's existing APIs and compatibility. Add or adjust focused tests and run the project's \`${config.testScript}\` test script. If you abort the rebase to implement the fix independently, restart the release branch with \`git switch --detach upstream/${sourceBranch}\` followed by \`git switch -C ${config.releaseBranchPrefix}${version}\`.
+Inspect the upstream PR's commits and diff, then resolve the conflict or implement the equivalent fix appropriate for this older branch. Preserve the target branch's existing APIs and compatibility. Add or adjust focused tests and run the project's \`${config.testScript}\` test script.
 
-Do not change the package version, create a separate commit, push, or publish. Continuing the rebase is expected. Leave the worktree ready for review. After reviewing the result, rerun the original release command from the configured fork repository; it will finalize and push this release branch, then ask before dispatching publication.
+Do not change the package version, publish, or make unrelated changes. Open a pull request targeting \`${agentBaseBranch ?? config.releaseBranchPrefix + version}\` so the result can be reviewed and merged. After merging, rerun the original release command from the configured fork repository; it will finalize and push \`${config.releaseBranchPrefix}${version}\`, then ask before dispatching publication.
 `;
   try {
     await access(taskFile);
@@ -488,6 +591,19 @@ Do not change the package version, create a separate commit, push, or publish. C
     if (error.code !== "ENOENT") throw error;
     await writeFile(taskFile, task, "utf8");
   }
+}
+
+async function readAgentBackportTask(worktreePath) {
+  const taskFile = join(worktreePath, ".copilot-backport-task.md");
+  let task;
+  try {
+    task = await readFile(taskFile, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+  const match = /^<!-- copilot-backport-base: ([^\s]+) ([0-9a-f]{40}) -->$/m.exec(task);
+  return match ? { baseBranch: match[1], baseCommit: match[2] } : null;
 }
 
 async function finishReleaseBranch({ config, releaseBranch, version, baseVersion, worktreePath }) {
@@ -552,14 +668,18 @@ async function renewTrust() {
 function printHelp() {
   console.log(`setup-npm-fork-for-publishing
 
+Run without a command to choose an action and be guided through it.
+
 Usage:
+  npx @runderworld/setup-npm-fork-for-publishing
   npx @runderworld/setup-npm-fork-for-publishing setup
   npx @runderworld/setup-npm-fork-for-publishing trust
   npx @runderworld/setup-npm-fork-for-publishing release --pr <upstream-pr-number> --source-branch <branch> --publish-version <version>
+  npx @runderworld/setup-npm-fork-for-publishing release
   npx @runderworld/setup-npm-fork-for-publishing release --base-version <version> --publish-version <version>
 
 The PR release flow rebases an upstream PR onto the chosen upstream branch and sets the requested version.
-If rebasing conflicts, it creates an agent-ready worktree and task brief; rerun the command after reviewing the agent's backport.
+If rebasing conflicts, it starts a GitHub Copilot agent task; review and merge its pull request, then rerun the command.
 The flow pushes a release branch and asks before dispatching the publish workflow.
 The prepared-branch release form remains available for an already-created release branch.
 The setup flow creates/configures a GitHub fork, publishes only the npm placeholder version 0.0.0, and immediately configures Trusted Publishing.
@@ -573,6 +693,19 @@ const actionPins = {
   uploadArtifact: "ea165f8d65b6e75b540449e92b4886f43607fa02",
   downloadArtifact: "d3f86a106a0bac45b974a628896c90dbdf5c8093"
 };
+async function chooseCommand() {
+  console.log(`\nWhat would you like to do?
+  1. Prepare and publish a release
+  2. Set up a fork for publishing
+  3. Renew an expired Trusted Publisher
+  0. Exit`);
+  const choices = { "1": "release", "2": "setup", "3": "trust", "0": "exit" };
+  return askRequired("Choose a command", "", (value) => {
+    if (!Object.hasOwn(choices, value)) throw new Error("Choose 1, 2, 3, or 0.");
+    return choices[value];
+  });
+}
+
 const rl = createInterface({ input: stdin, output: stdout });
 const promptAnswers = [];
 let promptWaiter = null;
@@ -599,7 +732,12 @@ rl.on("close", () => {
 
 try {
   const [command, ...args] = process.argv.slice(2);
-  if (!command || command === "setup") await setup();
+  if (!command) {
+    const selectedCommand = await chooseCommand();
+    if (selectedCommand === "setup") await setup();
+    else if (selectedCommand === "release") await release([]);
+    else if (selectedCommand === "trust") await renewTrust();
+  } else if (command === "setup") await setup();
   else if (command === "release") await release(args);
   else if (command === "trust") await renewTrust();
   else if (command === "--help" || command === "-h") printHelp();

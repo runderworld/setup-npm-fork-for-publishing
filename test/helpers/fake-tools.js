@@ -13,6 +13,7 @@ const fail = () => process.exit(1);
 const print = (value) => { console.log(value); process.exit(0); };
 const marker = process.env.FAKE_FORK_MARKER;
 
+if (args.length === 1 && args[0] === "--version") print("gh version " + (process.env.FAKE_GH_VERSION || "2.103.3"));
 if (group === "auth" && subcommand === "status") process.exit(0);
 if (group === "api" && subcommand === "user") {
   const query = rest[1];
@@ -46,6 +47,7 @@ if (group === "repo" && subcommand === "clone") {
   const result = spawnSync("git", ["clone", process.env.FAKE_FORK_BARE, rest[1]], { stdio: "inherit" });
   process.exit(result.status ?? 1);
 }
+if (group === "agent-task" && subcommand === "create") print("https://github.com/runderworld/project/copilot/tasks/123");
 if (group === "workflow" && subcommand === "run") {
   print(process.env.FAKE_NO_RUN_URL === "1"
     ? "Created workflow_dispatch event."
@@ -105,6 +107,7 @@ export async function makeFakeTools(directory, options = {}) {
       FAKE_EXISTING_FORK: options.existingFork ? "1" : "0",
       FAKE_PARENT: options.parent ?? "upstream/project",
       FAKE_PULL_JSON: JSON.stringify(options.pullRequest ?? {}),
+      FAKE_GH_VERSION: options.ghVersion ?? "2.103.3",
       FAKE_NO_RUN_URL: options.noRunUrl ? "1" : "0",
       FAKE_NPX_EXIT: String(options.npxExit ?? 0)
     }

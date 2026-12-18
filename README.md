@@ -7,6 +7,7 @@ An interactive CLI for preparing a GitHub fork to publish a scoped npm package w
 - Node.js 22.14 or newer and npm 11.15 or newer
 - GitHub CLI (`gh`) authenticated with permission to fork, clone, and push to the destination repository
 - An npm account able to publish under the chosen scope
+- GitHub CLI 2.80.0 or newer (required only to launch Copilot automatically when an upstream PR conflicts with the selected release branch)
 
 ## Set up a fork
 
@@ -16,7 +17,7 @@ Run:
 npx @runderworld/setup-npm-fork-for-publishing
 ```
 
-The setup prompts for the upstream repository, fork owner/name, scoped npm package name, package directory, upstream branch map, and local clone directory. It creates or uses the fork, adds an upstream remote, writes a dispatchable publish workflow and Copilot instructions, commits and pushes those files, then publishes **exactly one** placeholder version: `0.0.0`. It never publishes a placeholder prerelease such as `0.0.0-stage` or another placeholder version. Trusted Publisher is configured immediately after the placeholder is available.
+The CLI starts with a command menu for preparing a release, setting up a fork, or renewing Trusted Publishing. Choose **Set up a fork** to configure the upstream repository, fork, npm package, and local clone. It creates or uses the fork, adds an upstream remote, writes a dispatchable publish workflow and Copilot instructions, commits and pushes those files, then publishes **exactly one** placeholder version: `0.0.0`. It never publishes a placeholder prerelease such as `0.0.0-stage` or another placeholder version. Trusted Publisher is configured immediately after the placeholder is available. You can also launch setup directly with `npx @runderworld/setup-npm-fork-for-publishing setup`.
 
 npm requires a new Trusted Publisher to complete its first successful OIDC publish within two days. If the first real release is later than that, revoke the expired publisher and recreate it; the package already exists at `0.0.0`, so the npm helper skips republishing the placeholder:
 
@@ -39,9 +40,11 @@ npx @runderworld/setup-npm-fork-for-publishing release \
   --publish-version 2.3.4
 ```
 
+For an interactive walkthrough, run `npx @runderworld/setup-npm-fork-for-publishing`, choose **Prepare and publish a release**, and answer the PR, source branch, and version prompts. Running `npx @runderworld/setup-npm-fork-for-publishing release` starts the same guided flow without the menu. The explicit-flag form above remains available for scripts.
+
 The CLI fetches the PR from the configured upstream repository, rebases its commits onto the selected upstream branch, reads the base version from that branch, sets the package version, commits and pushes `copilot/release-<version>` to the fork, then asks before dispatching the publish workflow. The workflow runs package tests without OIDC permission, then publishes the packed artifact with provenance only after the tests pass. If the PR is already merged into the selected branch, the CLI uses that branch as-is rather than replaying the PR commits.
 
-If rebasing conflicts, the CLI stops before pushing or publishing and leaves an agent-ready worktree beside the fork clone, with `.copilot-backport-task.md` containing the upstream PR context and backport goal. Open that worktree with your coding agent, have it resolve or implement the backport and run tests, then review the diff and rerun the same release command. The CLI will finalize and push the reviewed branch, then ask before dispatching publication. For a release branch prepared by another workflow, the older form remains available:
+If rebasing conflicts, the CLI creates `copilot/backport-<version>` in the fork and launches a GitHub Copilot agent task to implement and test the backport in a pull request against that branch. Review and merge the agent's PR, then rerun the same release command; it uses the merged result to create `copilot/release-<version>` and asks before dispatching publication. No release is published before you merge the reviewed agent PR. For a release branch prepared by another workflow, the older form remains available:
 
 ```sh
 npx @runderworld/setup-npm-fork-for-publishing release \
