@@ -176,7 +176,7 @@ async function setup() {
     if (error.code !== "ENOENT") throw error;
   }
 
-  console.log(`\nThis will create or use ${fork}, clone it to ${destination}, add the publishing workflow and Copilot instructions, then publish only ${npmPackage}@0.0.0.`);
+  console.log(`\nThis will create or use ${fork}, clone it to ${destination}, add the publishing workflow and Copilot instructions, then publish exactly one placeholder: ${npmPackage}@0.0.0 (no prerelease or additional placeholder).`);
   console.log("Trusted Publisher will be configured now. Its first successful OIDC publish must happen within 48 hours.");
   if (!await confirm("Continue with setup?", true)) return;
 
@@ -238,7 +238,7 @@ async function setup() {
   ], { cwd: destination });
   execute("git", ["push", "origin", `HEAD:${defaultBranch}`], { cwd: destination });
 
-  console.log(`\nPublishing the single placeholder version ${npmPackage}@0.0.0. No other placeholder version will be created.`);
+  console.log(`\nPublishing exactly one placeholder version: ${npmPackage}@0.0.0. No prerelease or additional placeholder version will be published.`);
   execute("npx", [
     "--yes",
     `setup-npm-trusted-publish@${HELPER_VERSION}`,

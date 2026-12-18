@@ -16,7 +16,7 @@ Run:
 npx @runderworld/setup-npm-fork-for-publishing
 ```
 
-The setup prompts for the upstream repository, fork owner/name, scoped npm package name, package directory, upstream branch map, and local clone directory. It creates or uses the fork, adds an upstream remote, writes a dispatchable publish workflow and Copilot instructions, commits and pushes those files, then publishes **only** the placeholder version `0.0.0`. It does not publish `0.0.1` or any other placeholder release. Trusted Publisher is configured immediately after the placeholder is available.
+The setup prompts for the upstream repository, fork owner/name, scoped npm package name, package directory, upstream branch map, and local clone directory. It creates or uses the fork, adds an upstream remote, writes a dispatchable publish workflow and Copilot instructions, commits and pushes those files, then publishes **exactly one** placeholder version: `0.0.0`. It never publishes a placeholder prerelease such as `0.0.0-stage` or another placeholder version. Trusted Publisher is configured immediately after the placeholder is available.
 
 npm requires a new Trusted Publisher to complete its first successful OIDC publish within two days. If the first real release is later than that, revoke the expired publisher and recreate it; the package already exists at `0.0.0`, so the npm helper skips republishing the placeholder:
 

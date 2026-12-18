@@ -44,7 +44,8 @@ test("workflow accepts base and release versions and publishes only after tests"
 
 test("Copilot instructions prohibit extra placeholders and local publishing", () => {
   const instructions = renderCopilotInstructions(config);
-  assert.match(instructions, /only setup placeholder is `0\.0\.0`/);
+  assert.match(instructions, /only setup placeholder is exactly `0\.0\.0`/);
+  assert.match(instructions, /never publish a placeholder prerelease such as `0\.0\.0-stage`/);
   assert.match(instructions, /Do not publish from the local machine/);
   assert.match(instructions, /@runderworld\/setup-npm-fork-for-publishing@latest release/);
   assert.match(instructions, /npm trust revoke/);

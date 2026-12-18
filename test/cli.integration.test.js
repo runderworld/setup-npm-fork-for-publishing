@@ -130,7 +130,7 @@ test("setup creates a fork configuration, preserves instructions, and publishes 
 
   const instructions = await readFile(join(clone, ".github/copilot-instructions.md"), "utf8");
   assert.match(instructions, /Existing repository instructions/);
-  assert.match(instructions, /only setup placeholder is `0\.0\.0`/);
+  assert.match(instructions, /only setup placeholder is exactly `0\.0\.0`/);
   const workflow = await readFile(join(clone, config.workflow), "utf8");
   assert.match(workflow, /base_version:/);
   assert.match(workflow, /npm publish \.\/dist\/\*\.tgz --provenance --access public --ignore-scripts/);
@@ -148,6 +148,7 @@ test("setup creates a fork configuration, preserves instructions, and publishes 
   ]);
   assert.equal(npxCall.args[npxCall.args.indexOf("--package-version") + 1], "0.0.0");
   assert.equal(npxCall.args.filter((argument) => argument === "0.0.0").length, 1);
+  assert.equal(npxCall.args.some((argument) => argument.startsWith("0.0.0-")), false);
   assert.ok(npxCall.args.includes("--github.repo"));
   assert.ok(npxCall.args.includes("--mfa"));
   assert.equal(command("git", ["--git-dir", bare, "show", "main:.github/npm-fork-publishing.json"], directory).includes('"npmPackage": "@runderworld/project"'), true);
