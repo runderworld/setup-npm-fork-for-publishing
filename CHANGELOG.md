@@ -2,6 +2,10 @@
 
 Published versions of `@runderworld/setup-npm-fork-for-publishing`, newest first.
 
+## 0.2.1 - 2026-12-18
+
+- Fixed GitHub Actions syntax for default-branch checks in newly generated publishing workflows.
+
 ## 0.2.0 - 2026-12-18
 
 - Added a no-argument command menu for release preparation, fork setup, and Trusted Publisher renewal.
