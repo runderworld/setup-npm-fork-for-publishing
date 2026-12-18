@@ -22,6 +22,9 @@ if (group === "api" && subcommand === "user") {
 if (group === "api" && subcommand === "repos/upstream/project") {
   if (rest[1] === ".default_branch") print("main");
 }
+if (group === "api" && subcommand === "repos/upstream/project/pulls/42") {
+  print(process.env.FAKE_PULL_JSON);
+}
 if (group === "api" && subcommand === "repos/runderworld/project") {
   const query = rest[1];
   if (query === ".parent.full_name") {
@@ -54,11 +57,20 @@ process.exit(2);
 `;
 
 const fakeNpmSource = String.raw`#!/usr/bin/env node
-const { appendFileSync } = require("node:fs");
+const { appendFileSync, readFileSync, writeFileSync } = require("node:fs");
+const { join } = require("node:path");
 const args = process.argv.slice(2);
 appendFileSync(process.env.FAKE_CALLS, JSON.stringify({ command: "npm", args }) + "\n");
 if (args.length === 1 && args[0] === "--version") {
   console.log("11.21.3");
+  process.exit(0);
+}
+if (args[0] === "version" && args[2] === "--no-git-tag-version" && args[3] === "--ignore-scripts") {
+  const file = join(process.cwd(), "package.json");
+  const manifest = JSON.parse(readFileSync(file, "utf8"));
+  manifest.version = args[1];
+  writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
+  console.log("v" + args[1]);
   process.exit(0);
 }
 console.error("Unexpected fake npm call:", args.join(" "));
@@ -92,6 +104,7 @@ export async function makeFakeTools(directory, options = {}) {
       FAKE_FORK_BARE: options.forkBare ?? "",
       FAKE_EXISTING_FORK: options.existingFork ? "1" : "0",
       FAKE_PARENT: options.parent ?? "upstream/project",
+      FAKE_PULL_JSON: JSON.stringify(options.pullRequest ?? {}),
       FAKE_NO_RUN_URL: options.noRunUrl ? "1" : "0",
       FAKE_NPX_EXIT: String(options.npxExit ?? 0)
     }

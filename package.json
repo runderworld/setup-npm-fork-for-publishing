@@ -1,6 +1,6 @@
 {
   "name": "@runderworld/setup-npm-fork-for-publishing",
-  "version": "0.0.2",
+  "version": "0.1.0",
   "description": "Set up a GitHub fork for scoped npm publishing with trusted publishing",
   "type": "module",
   "bin": {

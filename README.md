@@ -28,17 +28,26 @@ npx @runderworld/setup-npm-fork-for-publishing trust
 
 The `trust` command uses the selected fork's saved configuration and will reuse the existing `0.0.0` package. After it succeeds, trigger the real release within the new 48-hour validation window.
 
-## Publish a prepared patch
+## Publish a patch from an upstream pull request
 
-Use Copilot or another coding workflow to create and push a branch named `copilot/release-<version>` from the appropriate upstream branch. Set the package's version on that branch to the requested release version, then run this from the fork:
+From the configured fork's repository root, provide the upstream PR number, the upstream branch to rebase it onto, and the version to publish:
+
+```sh
+npx @runderworld/setup-npm-fork-for-publishing release \
+  --pr 2 \
+  --source-branch 2.x \
+  --publish-version 2.3.4
+```
+
+The CLI fetches the PR from the configured upstream repository, rebases its commits onto the selected upstream branch, reads the base version from that branch, sets the package version, commits and pushes `copilot/release-<version>` to the fork, then asks before dispatching the publish workflow. The workflow runs package tests without OIDC permission, then publishes the packed artifact with provenance only after the tests pass. If the PR is already merged into the selected branch, the CLI uses that branch as-is rather than replaying the PR commits.
+
+If rebasing conflicts, the CLI stops before pushing or publishing and leaves an agent-ready worktree beside the fork clone, with `.copilot-backport-task.md` containing the upstream PR context and backport goal. Open that worktree with your coding agent, have it resolve or implement the backport and run tests, then review the diff and rerun the same release command. The CLI will finalize and push the reviewed branch, then ask before dispatching publication. For a release branch prepared by another workflow, the older form remains available:
 
 ```sh
 npx @runderworld/setup-npm-fork-for-publishing release \
   --base-version 2.3.3 \
   --publish-version 2.3.4
 ```
-
-The release command verifies the pushed branch and package version, configures npm Trusted Publishing for the exact generated workflow when needed, dispatches the workflow, and waits for its result. The workflow runs package tests without OIDC permission, then publishes the packed artifact with provenance only after the tests pass.
 
 The npm package name and repository metadata are rewritten in the packed release artifact; the upstream source package is not renamed in the fork. Publishing uses the npm scope and GitHub fork selected during setup.
 

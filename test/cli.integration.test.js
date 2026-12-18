@@ -77,6 +77,75 @@ async function createReleaseRepository(directory, options = {}) {
   return { repository, bare };
 }
 
+async function createPullRequestReleaseRepository(directory, options = {}) {
+  const { upstream, bare: upstreamBare } = await createUpstream(directory);
+  if (options.conflict) {
+    await writeFile(join(upstream, "shared.txt"), "base\n");
+    command("git", ["add", "shared.txt"], upstream);
+    command("git", ["commit", "-m", "add shared file"], upstream);
+  }
+  const pullBaseSha = command("git", ["rev-parse", "main"], upstream);
+  command("git", ["checkout", "-b", "2.x"], upstream);
+  await writeFile(join(upstream, "source-branch.txt"), "selected release line\n");
+  if (options.conflict) await writeFile(join(upstream, "shared.txt"), "source branch\n");
+  command("git", ["add", "source-branch.txt"], upstream);
+  if (options.conflict) command("git", ["add", "shared.txt"], upstream);
+  command("git", ["commit", "-m", "prepare 2.x source branch"], upstream);
+  let sourceSha = command("git", ["rev-parse", "HEAD"], upstream);
+  command("git", ["checkout", "main"], upstream);
+  command("git", ["checkout", "-b", "pr-head"], upstream);
+  await writeFile(join(upstream, "pull-request.txt"), "upstream PR change\n");
+  if (options.conflict) await writeFile(join(upstream, "shared.txt"), "PR change\n");
+  command("git", ["add", "pull-request.txt"], upstream);
+  if (options.conflict) command("git", ["add", "shared.txt"], upstream);
+  command("git", ["commit", "-m", "upstream PR change"], upstream);
+  const headSha = command("git", ["rev-parse", "HEAD"], upstream);
+  let baseSha = pullBaseSha;
+  command("git", ["push", upstreamBare, "main", "2.x", "pr-head"], upstream);
+  command("git", ["--git-dir", upstreamBare, "update-ref", "refs/pull/42/head", headSha], directory);
+  if (options.merged) {
+    command("git", ["checkout", "main"], upstream);
+    command("git", ["merge", "--no-ff", "pr-head", "-m", "merge upstream PR"], upstream);
+    baseSha = command("git", ["rev-parse", "main"], upstream);
+    sourceSha = baseSha;
+    command("git", ["push", upstreamBare, "main"], upstream);
+  }
+
+  const repository = join(directory, "fork");
+  await mkdir(repository, { recursive: true });
+  command("git", ["clone", upstream, repository], directory);
+  command("git", ["config", "user.name", "Test User"], repository);
+  command("git", ["config", "user.email", "test@example.com"], repository);
+  await mkdir(join(repository, ".github"), { recursive: true });
+  await writeFile(join(repository, ".github/npm-fork-publishing.json"), JSON.stringify({
+    upstream: "upstream/project",
+    fork: "runderworld/project",
+    npmPackage: "@runderworld/project",
+    defaultBranch: "main",
+    packageDirectory: ".",
+    testScript: "test",
+    majorBranches: {},
+    workflow: ".github/workflows/publish-npm-fork.yml",
+    releaseBranchPrefix: "copilot/release-"
+  }));
+  command("git", ["add", ".github/npm-fork-publishing.json"], repository);
+  command("git", ["commit", "-m", "configure fork publishing"], repository);
+  const originBare = join(directory, "origin.git");
+  command("git", ["clone", "--bare", repository, originBare], directory);
+  command("git", ["remote", "set-url", "origin", originBare], repository);
+  command("git", ["remote", "add", "upstream", upstreamBare], repository);
+  return {
+    repository,
+    originBare,
+    pullRequest: {
+      base: { ref: "main", sha: baseSha },
+      head: { sha: headSha },
+      merged_at: options.merged ? "2026-01-01T00:00:00Z" : null
+    },
+    sourceSha
+  };
+}
+
 function setupInput(localDestination, continueSetup = true) {
   return [
     "upstream/project",
@@ -101,7 +170,7 @@ function runCli(cwd, args, input, fakeEnv) {
       TEST_NODE_BIN: nodeBin,
       PATH: fakeEnv.PATH
     },
-    timeout: 30000
+    timeout: 60000
   });
 }
 
@@ -223,6 +292,179 @@ test("release validates the pushed branch, dispatches with both versions, and wa
   assert.equal(calls.some((call) => call.command === "npx"), false);
 });
 
+test("release rebases an upstream PR onto the selected branch, versions and pushes it, then dispatches", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { repository, originBare, pullRequest, sourceSha } = await createPullRequestReleaseRepository(directory);
+  const fake = await makeFakeTools(directory, { pullRequest });
+  const result = runCli(repository, [
+    "release", "--pr", "42", "--source-branch", "2.x", "--publish-version", "2.3.4"
+  ], "\n\n", fake.env);
+
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const releaseRef = "refs/heads/copilot/release-2.3.4";
+  assert.equal(command("git", ["--git-dir", originBare, "show", `${releaseRef}:package.json`], directory)
+    .includes('"version": "2.3.4"'), true);
+  assert.equal(command("git", ["--git-dir", originBare, "show", `${releaseRef}:source-branch.txt`], directory), "selected release line");
+  assert.equal(command("git", ["--git-dir", originBare, "show", `${releaseRef}:pull-request.txt`], directory), "upstream PR change");
+  assert.equal(command("git", ["--git-dir", originBare, "merge-base", releaseRef, sourceSha], directory), sourceSha);
+
+  const calls = readCallsSync(fake.env.FAKE_CALLS, readFileSync);
+  assert.ok(calls.some((call) => call.command === "npm" && call.args[0] === "version"));
+  const workflowCall = calls.find((call) => call.command === "gh" && call.args[0] === "workflow" && call.args[1] === "run");
+  assert.ok(workflowCall);
+  assert.ok(workflowCall.args.includes("base_version=2.3.3"));
+  assert.ok(workflowCall.args.includes("version=2.3.4"));
+});
+
+test("release uses the source branch directly when the upstream PR is already merged there", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { repository, originBare, pullRequest, sourceSha } = await createPullRequestReleaseRepository(directory, { merged: true });
+  const fake = await makeFakeTools(directory, { pullRequest });
+  const result = runCli(repository, [
+    "release", "--pr", "42", "--source-branch", "main", "--publish-version", "2.3.4"
+  ], "\n\n", fake.env);
+
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const releaseRef = "refs/heads/copilot/release-2.3.4";
+  assert.equal(command("git", ["--git-dir", originBare, "rev-parse", `${releaseRef}^`], directory), sourceSha);
+  assert.equal(command("git", ["--git-dir", originBare, "show", `${releaseRef}:pull-request.txt`], directory), "upstream PR change");
+  assert.match(result.stdout, /already merged into main/);
+});
+
+test("release cancellation leaves the upstream PR and fork unchanged", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { repository, originBare, pullRequest } = await createPullRequestReleaseRepository(directory);
+  const fake = await makeFakeTools(directory, { pullRequest });
+  const result = runCli(repository, [
+    "release", "--pr", "42", "--source-branch", "2.x", "--publish-version", "2.3.4"
+  ], "n\n", fake.env);
+
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.notEqual(spawnSync("git", [
+    "--git-dir", originBare, "show-ref", "--verify", "refs/heads/copilot/release-2.3.4"
+  ], { cwd: directory }).status, 0);
+  assert.equal(readCallsSync(fake.env.FAKE_CALLS, readFileSync).some((call) => call.args[0] === "workflow"), false);
+});
+
+test("release creates an agent worktree on conflict and resumes after the backport is reviewed", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { repository, originBare, pullRequest } = await createPullRequestReleaseRepository(directory, { conflict: true });
+  const fake = await makeFakeTools(directory, { pullRequest });
+  const args = [
+    "release", "--pr", "42", "--source-branch", "2.x", "--publish-version", "2.3.4"
+  ];
+  const result = runCli(repository, args, "\n", fake.env);
+
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /does not rebase cleanly onto 2\.x/);
+  assert.match(result.stdout, /no publish workflow was dispatched/);
+  const taskFile = join(directory, "fork-release-2.3.4", ".copilot-backport-task.md");
+  assert.match(await readFile(taskFile, "utf8"), /Backport upstream pull request 42/);
+  assert.match(await readFile(taskFile, "utf8"), /upstream\/pull-42/);
+  assert.equal(readCallsSync(fake.env.FAKE_CALLS, readFileSync).some((call) => call.args[0] === "workflow"), false);
+
+  const worktree = join(directory, "fork-release-2.3.4");
+  assert.ok(command("git", ["worktree", "list", "--porcelain"], repository).includes("fork-release-2.3.4"));
+  const unfinished = runCli(repository, args, "", fake.env);
+  assert.equal(unfinished.status, 0, unfinished.stderr || unfinished.stdout);
+  assert.match(unfinished.stdout, /unfinished rebase/);
+  await writeFile(join(worktree, "shared.txt"), "backported fix\n");
+  command("git", ["add", "shared.txt"], worktree);
+  command("git", ["-c", "core.editor=true", "rebase", "--continue"], worktree);
+  const resumed = runCli(repository, args, "\n\n", fake.env);
+
+  assert.equal(resumed.status, 0, resumed.stderr || resumed.stdout);
+  assert.match(resumed.stdout, /Ready to publish/, resumed.stdout);
+  const releaseRef = "refs/heads/copilot/release-2.3.4";
+  assert.equal(command("git", ["--git-dir", originBare, "show", `${releaseRef}:package.json`], directory)
+    .includes('"version": "2.3.4"'), true);
+  assert.equal(command("git", ["--git-dir", originBare, "show", `${releaseRef}:shared.txt`], directory), "backported fix");
+  assert.notEqual(spawnSync("git", [
+    "--git-dir", originBare, "cat-file", "-e", `${releaseRef}:.copilot-backport-task.md`
+  ], { cwd: directory }).status, 0);
+  assert.ok(readCallsSync(fake.env.FAKE_CALLS, readFileSync).some((call) => call.args[0] === "workflow"));
+});
+
+test("release refuses invalid PR numbers and dirty worktrees before fetching a PR", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { repository } = await createReleaseRepository(directory, { includeReleaseBranch: false });
+  const fake = await makeFakeTools(directory);
+  const invalidNumber = runCli(repository, [
+    "release", "--pr", "0", "--source-branch", "main", "--publish-version", "2.3.4"
+  ], "", fake.env);
+  assert.notEqual(invalidNumber.status, 0);
+  assert.match(invalidNumber.stderr, /Invalid upstream pull request number/);
+
+  await writeFile(join(repository, "uncommitted.txt"), "keep this change\n");
+  const dirty = runCli(repository, [
+    "release", "--pr", "42", "--source-branch", "main", "--publish-version", "2.3.4"
+  ], "", fake.env);
+  assert.notEqual(dirty.status, 0);
+  assert.match(dirty.stderr, /Commit or remove local changes/);
+  const calls = readCallsSync(fake.env.FAKE_CALLS, readFileSync);
+  assert.equal(calls.some((call) => call.args[0] === "api" && call.args[1] === "repos/upstream/project/pulls/42"), false);
+});
+
+test("release refuses an existing path intended for a new worktree", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { repository } = await createReleaseRepository(directory, { includeReleaseBranch: false });
+  const worktreePath = join(directory, "fork-release-2.3.4");
+  await mkdir(worktreePath);
+  const fake = await makeFakeTools(directory);
+  const result = runCli(repository, [
+    "release", "--pr", "42", "--source-branch", "main", "--publish-version", "2.3.4"
+  ], "", fake.env);
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Release worktree path already exists/);
+});
+
+test("release refuses existing local and remote release branches", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { repository } = await createReleaseRepository(directory, { includeReleaseBranch: false });
+  const fake = await makeFakeTools(directory);
+  command("git", ["branch", "copilot/release-2.3.4"], repository);
+  const local = runCli(repository, [
+    "release", "--pr", "42", "--source-branch", "main", "--publish-version", "2.3.4"
+  ], "", fake.env);
+  assert.notEqual(local.status, 0);
+  assert.match(local.stderr, /Local release branch already exists/);
+
+  command("git", ["push", "origin", "main:refs/heads/copilot/release-2.3.5"], repository);
+  const remote = runCli(repository, [
+    "release", "--pr", "42", "--source-branch", "main", "--publish-version", "2.3.5"
+  ], "", fake.env);
+  assert.notEqual(remote.status, 0);
+  assert.match(remote.stderr, /Remote release branch already exists/);
+});
+
+test("release rejects incomplete or changed upstream PR metadata and non-incrementing versions", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { repository, pullRequest } = await createPullRequestReleaseRepository(directory);
+  const incompleteFake = await makeFakeTools(directory, { pullRequest: {} });
+  const incomplete = runCli(repository, [
+    "release", "--pr", "42", "--source-branch", "2.x", "--publish-version", "2.3.4"
+  ], "", incompleteFake.env);
+  assert.notEqual(incomplete.status, 0);
+  assert.match(incomplete.stderr, /incomplete commit information/);
+
+  const changedFake = await makeFakeTools(directory, {
+    pullRequest: { ...pullRequest, head: { sha: "f".repeat(40) } }
+  });
+  const changed = runCli(repository, [
+    "release", "--pr", "42", "--source-branch", "2.x", "--publish-version", "2.3.4"
+  ], "", changedFake.env);
+  assert.notEqual(changed.status, 0);
+  assert.match(changed.stderr, /changed while it was being fetched/);
+
+  const unchangedFake = await makeFakeTools(directory, { pullRequest });
+  const unchangedVersion = runCli(repository, [
+    "release", "--pr", "42", "--source-branch", "2.x", "--publish-version", "2.3.3"
+  ], "", unchangedFake.env);
+  assert.notEqual(unchangedVersion.status, 0);
+  assert.match(unchangedVersion.stderr, /must be greater than 2\.x's package version/);
+});
+
 test("release refuses a missing or mismatched remote release branch", async (t) => {
   const directory = await temporaryDirectory(t);
   const { repository } = await createReleaseRepository(directory, { packageVersion: "2.3.5" });
@@ -267,9 +509,25 @@ test("release rejects invalid versions before dispatching", async (t) => {
 test("release validates its CLI options and stable-version format", async (t) => {
   const directory = await temporaryDirectory(t);
   const fake = await makeFakeTools(directory);
+  const noOptions = runCli(directory, ["release"], "", fake.env);
+  assert.notEqual(noOptions.status, 0);
+  assert.match(noOptions.stderr, /Usage:/);
   const missing = runCli(directory, ["release", "--publish-version", "2.3.4"], "", fake.env);
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /Usage:/);
+  const missingSourceBranch = runCli(directory, ["release", "--pr", "42", "--publish-version", "2.3.4"], "", fake.env);
+  assert.notEqual(missingSourceBranch.status, 0);
+  assert.match(missingSourceBranch.stderr, /Usage:/);
+  const mixed = runCli(directory, [
+    "release", "--pr", "42", "--source-branch", "main", "--base-version", "2.3.3", "--publish-version", "2.3.4"
+  ], "", fake.env);
+  assert.notEqual(mixed.status, 0);
+  assert.match(mixed.stderr, /not both/);
+  const zeroVersion = runCli(directory, [
+    "release", "--pr", "42", "--source-branch", "main", "--publish-version", "0.0.0"
+  ], "", fake.env);
+  assert.notEqual(zeroVersion.status, 0);
+  assert.match(zeroVersion.stderr, /greater than 0\.0\.0/);
   const legacyOption = runCli(directory, ["release", "--base-version", "2.3.3", "--version", "2.3.4"], "", fake.env);
   assert.notEqual(legacyOption.status, 0);
   assert.match(legacyOption.stderr, /Unknown option: --version/);
@@ -320,6 +578,7 @@ test("help is available without external tools and invalid commands fail clearly
   const fake = await makeFakeTools(directory);
   const help = runCli(directory, ["--help"], "", fake.env);
   assert.equal(help.status, 0);
+  assert.match(help.stdout, /release --pr <upstream-pr-number>/);
   assert.match(help.stdout, /release --base-version/);
   assert.match(help.stdout, /setup-npm-fork-for-publishing trust/);
   const invalid = runCli(directory, ["unknown"], "", fake.env);

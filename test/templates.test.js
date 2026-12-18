@@ -42,12 +42,13 @@ test("workflow accepts base and release versions and publishes only after tests"
   assert.doesNotMatch(workflow, /NPM_TOKEN/);
 });
 
-test("Copilot instructions prohibit extra placeholders and local publishing", () => {
+test("Copilot instructions describe PR releases and prohibit extra placeholders", () => {
   const instructions = renderCopilotInstructions(config);
   assert.match(instructions, /only setup placeholder is exactly `0\.0\.0`/);
   assert.match(instructions, /never publish a placeholder prerelease such as `0\.0\.0-stage`/);
   assert.match(instructions, /Do not publish from the local machine/);
-  assert.match(instructions, /@runderworld\/setup-npm-fork-for-publishing@latest release --base-version <base-version> --publish-version <new-version>/);
+  assert.match(instructions, /@runderworld\/setup-npm-fork-for-publishing@latest release --pr <upstream-pr-number> --source-branch <upstream-branch> --publish-version <new-version>/);
+  assert.match(instructions, /release --base-version <base-version> --publish-version <new-version>/);
   assert.match(instructions, /npm trust revoke/);
   assert.match(instructions, /"2": "2\.x"/);
 });
