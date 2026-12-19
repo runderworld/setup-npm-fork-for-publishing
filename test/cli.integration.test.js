@@ -92,6 +92,7 @@ async function createPullRequestReleaseRepository(directory, options = {}) {
   if (options.conflict) command("git", ["add", "shared.txt"], upstream);
   command("git", ["commit", "-m", "prepare 2.x source branch"], upstream);
   let sourceSha = command("git", ["rev-parse", "HEAD"], upstream);
+  command("git", ["tag", "-a", "v2.3.3", "-m", "version 2.3.3"], upstream);
   command("git", ["checkout", "main"], upstream);
   command("git", ["checkout", "-b", "pr-head"], upstream);
   await writeFile(join(upstream, "pull-request.txt"), "upstream PR change\n");
@@ -101,13 +102,17 @@ async function createPullRequestReleaseRepository(directory, options = {}) {
   command("git", ["commit", "-m", "upstream PR change"], upstream);
   const headSha = command("git", ["rev-parse", "HEAD"], upstream);
   let baseSha = pullBaseSha;
-  command("git", ["push", upstreamBare, "main", "2.x", "pr-head"], upstream);
+  let mergeSha = null;
+  command("git", ["push", upstreamBare, "main", "2.x", "pr-head", "refs/tags/v2.3.3"], upstream);
   command("git", ["--git-dir", upstreamBare, "update-ref", "refs/pull/42/head", headSha], directory);
   if (options.merged) {
     command("git", ["checkout", "main"], upstream);
     command("git", ["merge", "--no-ff", "pr-head", "-m", "merge upstream PR"], upstream);
-    baseSha = command("git", ["rev-parse", "main"], upstream);
-    sourceSha = baseSha;
+    mergeSha = command("git", ["rev-parse", "main"], upstream);
+    await writeFile(join(upstream, "after-merge.txt"), "newer upstream change\n");
+    command("git", ["add", "after-merge.txt"], upstream);
+    command("git", ["commit", "-m", "advance upstream after merge"], upstream);
+    sourceSha = command("git", ["rev-parse", "main"], upstream);
     command("git", ["push", upstreamBare, "main"], upstream);
   }
 
@@ -142,7 +147,8 @@ async function createPullRequestReleaseRepository(directory, options = {}) {
     pullRequest: {
       base: { ref: "main", sha: baseSha },
       head: { sha: headSha },
-      merged_at: options.merged ? "2026-01-01T00:00:00Z" : null
+      merged_at: options.merged ? "2026-01-01T00:00:00Z" : null,
+      merge_commit_sha: mergeSha
     },
     sourceSha
   };
@@ -409,6 +415,47 @@ test("release prompts for a missing PR while preserving an explicitly selected s
   assert.doesNotMatch(result.stdout, /Stable version to publish/);
 });
 
+test("guided release accepts an annotated upstream tag", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { repository, originBare, pullRequest, sourceSha } = await createPullRequestReleaseRepository(directory);
+  const fake = await makeFakeTools(directory, { pullRequest });
+  const result = runCli(repository, ["release"], "42\nv2.3.3\n2.3.4\n\n\n", fake.env);
+
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const releaseRef = "refs/heads/copilot/release-2.3.4";
+  assert.equal(command("git", ["--git-dir", originBare, "merge-base", releaseRef, sourceSha], directory), sourceSha);
+  assert.equal(command("git", ["--git-dir", originBare, "show", `${releaseRef}:pull-request.txt`], directory), "upstream PR change");
+});
+
+test("tag release starts and resumes a reviewed backport on conflict", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { repository, originBare, upstreamBare, pullRequest } = await createPullRequestReleaseRepository(directory, { conflict: true, merged: true });
+  const fake = await makeFakeTools(directory, { pullRequest });
+  const args = ["release", "--pr", "42", "--source-tag", "v2.3.3", "--publish-version", "2.3.4"];
+  const started = runCli(repository, args, "\n", fake.env);
+
+  assert.equal(started.status, 0, started.stderr || started.stdout);
+  assert.match(started.stdout, /no publish workflow was dispatched/);
+  const tagCommit = command("git", ["--git-dir", upstreamBare, "rev-parse", "refs/tags/v2.3.3^{commit}"], directory);
+  assert.equal(command("git", ["--git-dir", originBare, "rev-parse", "refs/heads/copilot/backport-2.3.4"], directory), tagCommit);
+  await pushAgentBackport(directory, originBare, {
+    files: { "shared.txt": "backported fix\n", "pull-request.txt": "upstream PR change\n" }
+  });
+  const resumed = runCli(repository, args, "\n\n", fake.env);
+  assert.equal(resumed.status, 0, resumed.stderr || resumed.stdout);
+  assert.equal(command("git", ["--git-dir", originBare, "show", "refs/heads/copilot/release-2.3.4:shared.txt"], directory), "backported fix");
+});
+
+test("release refuses conflicting branch and tag options", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const fake = await makeFakeTools(directory);
+  const result = runCli(directory, [
+    "release", "--pr", "42", "--source-branch", "main", "--source-tag", "v2.3.3", "--publish-version", "2.3.4"
+  ], "", fake.env);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /either --source-branch or --source-tag/);
+});
+
 test("release uses the source branch directly when the upstream PR is already merged there", async (t) => {
   const directory = await temporaryDirectory(t);
   const { repository, originBare, pullRequest, sourceSha } = await createPullRequestReleaseRepository(directory, { merged: true });
@@ -421,7 +468,34 @@ test("release uses the source branch directly when the upstream PR is already me
   const releaseRef = "refs/heads/copilot/release-2.3.4";
   assert.equal(command("git", ["--git-dir", originBare, "rev-parse", `${releaseRef}^`], directory), sourceSha);
   assert.equal(command("git", ["--git-dir", originBare, "show", `${releaseRef}:pull-request.txt`], directory), "upstream PR change");
+  assert.equal(command("git", ["--git-dir", originBare, "show", `${releaseRef}:after-merge.txt`], directory), "newer upstream change");
   assert.match(result.stdout, /already merged into main/);
+});
+
+test("release refuses a merged PR whose merge commit is absent from the source branch", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { repository, pullRequest } = await createPullRequestReleaseRepository(directory, { merged: true });
+  const fake = await makeFakeTools(directory, {
+    pullRequest: { ...pullRequest, merge_commit_sha: "f".repeat(40) }
+  });
+  const result = runCli(repository, [
+    "release", "--pr", "42", "--source-branch", "main", "--publish-version", "2.3.4"
+  ], "", fake.env);
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /merge commit.*not present/);
+});
+
+test("release can backport a merged PR after its original base branch advances", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { repository, originBare, pullRequest } = await createPullRequestReleaseRepository(directory, { merged: true });
+  const fake = await makeFakeTools(directory, { pullRequest });
+  const result = runCli(repository, [
+    "release", "--pr", "42", "--source-branch", "2.x", "--publish-version", "2.3.4"
+  ], "\n\n", fake.env);
+
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(command("git", ["--git-dir", originBare, "show", "refs/heads/copilot/release-2.3.4:pull-request.txt"], directory), "upstream PR change");
 });
 
 test("release cancellation leaves the upstream PR and fork unchanged", async (t) => {

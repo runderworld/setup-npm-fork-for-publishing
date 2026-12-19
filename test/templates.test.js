@@ -57,7 +57,8 @@ test("Copilot instructions describe PR releases and prohibit extra placeholders"
   assert.match(instructions, /Do not publish from the local machine/);
   assert.match(instructions, /@runderworld\/setup-npm-fork-for-publishing@latest release --pr <upstream-pr-number> --source-branch <upstream-branch> --publish-version <new-version>/);
   assert.match(instructions, /guided walkthrough/);
-  assert.match(instructions, /prompt for any missing PR, branch, and version values/);
+  assert.match(instructions, /prompt for any missing PR, upstream branch or tag, and version values/);
+  assert.match(instructions, /--source-tag <tag>/);
   assert.match(instructions, /starts a GitHub Copilot agent task/);
   assert.match(instructions, /release --base-version <base-version> --publish-version <new-version>/);
   assert.match(instructions, /npm trust revoke/);

@@ -122,7 +122,7 @@ function readConfigFile(repoPath) {
 
 function parseOptions(args) {
   const options = {};
-  const allowed = new Set(["--base-version", "--publish-version", "--pr", "--source-branch"]);
+  const allowed = new Set(["--base-version", "--publish-version", "--pr", "--source-branch", "--source-tag"]);
   for (let index = 0; index < args.length; index += 1) {
     const key = args[index];
     if (!key.startsWith("--")) throw new Error(`Unexpected argument: ${key}`);
@@ -267,8 +267,11 @@ async function release(args) {
   let options = parseOptions(args);
   const repoPath = process.cwd();
   const hasPreparedBranchOptions = options["--base-version"] !== undefined;
-  let hasPullRequestOptions = options["--pr"] !== undefined || options["--source-branch"] !== undefined;
+  let hasPullRequestOptions = options["--pr"] !== undefined || options["--source-branch"] !== undefined || options["--source-tag"] !== undefined;
   let config;
+  if (options["--source-branch"] && options["--source-tag"]) {
+    throw new Error("Use either --source-branch or --source-tag, not both.");
+  }
   if (hasPreparedBranchOptions && hasPullRequestOptions) {
     throw new Error("Use either --base-version or the --pr/--source-branch options, not both.");
   }
@@ -287,14 +290,20 @@ async function release(args) {
       });
       hasPullRequestOptions = true;
     }
-    if (!options["--source-branch"]) {
+    if (!options["--source-branch"] && !options["--source-tag"]) {
       const branches = Object.values(config.majorBranches ?? {});
       if (branches.length) console.log(`Configured upstream branches: ${branches.join(", ")}`);
       const defaultBranch = branches.length === 1 ? branches[0] : "";
-      options["--source-branch"] = await askRequired("Upstream source branch", defaultBranch, (value) => {
-        execute("git", ["check-ref-format", "--branch", value], { cwd: repoPath, capture: true });
-        return value;
+      const source = await askRequired("Upstream source branch or tag", defaultBranch, (value) => {
+        execute("git", ["check-ref-format", `refs/heads/${value}`], { cwd: repoPath, capture: true });
+        const refs = execute("git", [
+          "ls-remote", "--refs", "upstream", `refs/heads/${value}`, `refs/tags/${value}`
+        ], { cwd: repoPath, capture: true }).split(/\r?\n/).filter(Boolean);
+        if (refs.length === 0) throw new Error(`No upstream branch or tag named ${value} was found.`);
+        if (refs.length > 1) throw new Error(`Both an upstream branch and tag are named ${value}; use --source-branch or --source-tag.`);
+        return { name: value, tag: refs[0].endsWith(`\trefs/tags/${value}`) };
       });
+      options[source.tag ? "--source-tag" : "--source-branch"] = source.name;
     }
     if (!options["--publish-version"]) {
       options["--publish-version"] = await askRequired("Stable version to publish", "", (value) => {
@@ -311,7 +320,7 @@ async function release(args) {
     throw new Error("Usage: release --pr <upstream-pr-number> --source-branch <branch> --publish-version <version>");
   }
 
-  hasPullRequestOptions = options["--pr"] !== undefined || options["--source-branch"] !== undefined;
+  hasPullRequestOptions = options["--pr"] !== undefined || options["--source-branch"] !== undefined || options["--source-tag"] !== undefined;
   if (hasPreparedBranchOptions && hasPullRequestOptions) {
     throw new Error("Use either --base-version or the --pr/--source-branch options, not both.");
   }
@@ -326,7 +335,8 @@ async function release(args) {
     const baseVersion = await preparePullRequestRelease({
       config,
       pullRequestNumber: options["--pr"],
-      sourceBranch: options["--source-branch"],
+      sourceBranch: options["--source-branch"] ?? options["--source-tag"],
+      sourceKind: options["--source-tag"] ? "tag" : "branch",
       version,
       repoPath
     });
@@ -363,11 +373,11 @@ function packageFilePath(config) {
   return packageDirectory === "." ? "package.json" : `${packageDirectory}/package.json`;
 }
 
-async function preparePullRequestRelease({ config, pullRequestNumber, sourceBranch, version, repoPath }) {
+async function preparePullRequestRelease({ config, pullRequestNumber, sourceBranch, sourceKind, version, repoPath }) {
   if (!/^[1-9]\d*$/.test(pullRequestNumber)) {
     throw new Error(`Invalid upstream pull request number: ${pullRequestNumber}`);
   }
-  execute("git", ["check-ref-format", "--branch", sourceBranch], { cwd: repoPath, capture: true });
+  execute("git", ["check-ref-format", `refs/${sourceKind === "tag" ? "tags" : "heads"}/${sourceBranch}`], { cwd: repoPath, capture: true });
   const status = execute("git", ["status", "--porcelain", "--untracked-files=all"], { cwd: repoPath, capture: true });
   if (status) throw new Error("Commit or remove local changes before preparing a PR release.");
 
@@ -405,15 +415,30 @@ async function preparePullRequestRelease({ config, pullRequestNumber, sourceBran
 
   const pullRef = `refs/remotes/upstream/pull-${pullRequestNumber}`;
   const pullBaseRef = `refs/remotes/upstream/pull-${pullRequestNumber}-base`;
-  const sourceRef = `refs/remotes/upstream/${sourceBranch}`;
-  execute("git", ["fetch", "--no-tags", "upstream", `+refs/pull/${pullRequestNumber}/head:${pullRef}`], { cwd: repoPath });
-  execute("git", ["fetch", "--no-tags", "upstream", `+refs/heads/${baseRef}:${pullBaseRef}`], { cwd: repoPath });
-  execute("git", ["fetch", "--no-tags", "upstream", `+refs/heads/${sourceBranch}:${sourceRef}`], { cwd: repoPath });
-
-  const fetchedHead = execute("git", ["rev-parse", pullRef], { cwd: repoPath, capture: true });
-  const fetchedBase = execute("git", ["rev-parse", pullBaseRef], { cwd: repoPath, capture: true });
-  if (fetchedHead !== headSha || fetchedBase !== baseSha) {
-    throw new Error(`Upstream PR ${pullRequestNumber} changed while it was being fetched. Run the command again.`);
+  const sourceRef = sourceKind === "tag"
+    ? `refs/setup-npm-fork/source-tags/${sourceBranch}`
+    : `refs/remotes/upstream/${sourceBranch}`;
+  const remoteSourceRef = `refs/${sourceKind === "tag" ? "tags" : "heads"}/${sourceBranch}`;
+  execute("git", ["fetch", "--no-tags", "upstream", `+${remoteSourceRef}:${sourceRef}`], { cwd: repoPath });
+  const sourceCommit = execute("git", ["rev-parse", `${sourceRef}^{commit}`], { cwd: repoPath, capture: true });
+  const mergeSha = pullRequest.merge_commit_sha;
+  const alreadyIncluded = Boolean(pullRequest.merged_at && /^[0-9a-f]{40}$/i.test(mergeSha ?? "")
+    && tryExecute("git", ["merge-base", "--is-ancestor", mergeSha, sourceCommit], { cwd: repoPath }) !== null);
+  if (pullRequest.merged_at && sourceKind === "branch" && baseRef === sourceBranch && !alreadyIncluded) {
+    if (!/^[0-9a-f]{40}$/i.test(mergeSha ?? "")) {
+      throw new Error(`GitHub returned no merge commit for upstream PR ${pullRequestNumber}.`);
+    }
+    throw new Error(`The merge commit for upstream PR ${pullRequestNumber} is not present on upstream/${sourceBranch}.`);
+  }
+  if (!alreadyIncluded) {
+    execute("git", ["fetch", "--no-tags", "upstream", `+refs/pull/${pullRequestNumber}/head:${pullRef}`], { cwd: repoPath });
+    const baseToFetch = pullRequest.merged_at ? baseSha : `refs/heads/${baseRef}`;
+    execute("git", ["fetch", "--no-tags", "upstream", `+${baseToFetch}:${pullBaseRef}`], { cwd: repoPath });
+    const fetchedHead = execute("git", ["rev-parse", pullRef], { cwd: repoPath, capture: true });
+    const fetchedBase = execute("git", ["rev-parse", pullBaseRef], { cwd: repoPath, capture: true });
+    if (fetchedHead !== headSha || fetchedBase !== baseSha) {
+      throw new Error(`Upstream PR ${pullRequestNumber} changed while it was being fetched. Run the command again.`);
+    }
   }
   const packageFile = packageFilePath(config);
   const baseManifest = JSON.parse(execute("git", ["show", `${sourceRef}:${packageFile}`], { cwd: repoPath, capture: true }));
@@ -440,7 +465,7 @@ async function preparePullRequestRelease({ config, pullRequestNumber, sourceBran
     }
     const agentBackport = await readAgentBackportTask(releaseWorktree);
     if (agentBackport) {
-      if (agentBackport.baseCommit !== execute("git", ["rev-parse", sourceRef], { cwd: repoPath, capture: true })) {
+      if (agentBackport.baseCommit !== sourceCommit) {
         throw new Error(`Upstream/${sourceBranch} changed after the Copilot task started. Review the source changes and start a new backport.`);
       }
       const agentRef = `refs/remotes/origin/${agentBackport.baseBranch}`;
@@ -473,21 +498,24 @@ async function preparePullRequestRelease({ config, pullRequestNumber, sourceBran
   }
 
   console.log(`\nPreparing ${config.npmPackage}@${version} from ${config.upstream}#${pullRequestNumber}`);
-  console.log(`Rebase PR changes onto upstream/${sourceBranch}; release worktree: ${worktreePath}.`);
-  console.log("If the rebase conflicts, the CLI will start a GitHub Copilot backport task for review.");
+  if (alreadyIncluded) {
+    console.log(`Use upstream ${sourceKind} ${sourceBranch}; release worktree: ${worktreePath}.`);
+  } else {
+    console.log(`Rebase PR changes onto upstream/${sourceBranch}; release worktree: ${worktreePath}.`);
+    console.log("If the rebase conflicts, the CLI will start a GitHub Copilot backport task for review.");
+  }
   if (!await confirm("Start preparing this release?", true)) return null;
 
-  const alreadyIncluded = pullRequest.merged_at && baseRef === sourceBranch;
   execute("git", ["worktree", "add", "-b", releaseBranch, worktreePath, alreadyIncluded ? sourceRef : pullRef], { cwd: repoPath });
   if (alreadyIncluded) {
-    console.log(`PR ${pullRequestNumber} is already merged into ${sourceBranch}; using that branch without replaying the PR commits.`);
+    console.log(`PR ${pullRequestNumber} is already merged into ${sourceBranch}; using that ${sourceKind} without replaying the PR commits.`);
   } else {
     const mergeBase = execute("git", ["merge-base", pullRef, baseSha], { cwd: repoPath, capture: true });
     try {
       execute("git", ["rebase", "--onto", sourceRef, mergeBase], { cwd: worktreePath });
     } catch (error) {
       checkCopilotAgentSupport();
-      const baseCommit = execute("git", ["rev-parse", sourceRef], { cwd: repoPath, capture: true });
+      const baseCommit = sourceCommit;
       const agentBaseBranch = `copilot/backport-${version}`;
       const remoteAgentBranch = tryExecute("git", [
         "ls-remote", "--heads", "origin", `refs/heads/${agentBaseBranch}`
@@ -507,7 +535,7 @@ async function preparePullRequestRelease({ config, pullRequestNumber, sourceBran
         agentBaseBranch,
         baseCommit
       });
-      execute("git", ["push", "origin", `${sourceRef}:refs/heads/${agentBaseBranch}`], { cwd: repoPath });
+      execute("git", ["push", "origin", `${sourceCommit}:refs/heads/${agentBaseBranch}`], { cwd: repoPath });
       const taskFile = join(worktreePath, ".copilot-backport-task.md");
       const taskResult = execute("gh", [
         "agent-task", "create", "--from-file", taskFile,
@@ -675,10 +703,11 @@ Usage:
   npx @runderworld/setup-npm-fork-for-publishing setup
   npx @runderworld/setup-npm-fork-for-publishing trust
   npx @runderworld/setup-npm-fork-for-publishing release --pr <upstream-pr-number> --source-branch <branch> --publish-version <version>
+  npx @runderworld/setup-npm-fork-for-publishing release --pr <upstream-pr-number> --source-tag <tag> --publish-version <version>
   npx @runderworld/setup-npm-fork-for-publishing release
   npx @runderworld/setup-npm-fork-for-publishing release --base-version <version> --publish-version <version>
 
-The PR release flow rebases an upstream PR onto the chosen upstream branch and sets the requested version.
+The PR release flow rebases an upstream PR onto the chosen upstream branch or tag and sets the requested version.
 If rebasing conflicts, it starts a GitHub Copilot agent task; review and merge its pull request, then rerun the command.
 The flow pushes a release branch and asks before dispatching the publish workflow.
 The prepared-branch release form remains available for an already-created release branch.

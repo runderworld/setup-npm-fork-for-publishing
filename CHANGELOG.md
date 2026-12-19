@@ -2,6 +2,12 @@
 
 Published versions of `@runderworld/setup-npm-fork-for-publishing`, newest first.
 
+## 0.3.0 - 2026-12-18
+
+- Added support for preparing and backporting PR releases from upstream tags in the guided flow and with `--source-tag`.
+- Fixed preparation of merged upstream PRs when the target branch has advanced since the merge, and verify that the merge commit remains on the selected branch.
+- Fixed backporting merged PRs when their original target branch has advanced or been deleted.
+
 ## 0.2.1 - 2026-12-18
 
 - Fixed GitHub Actions syntax for default-branch checks in newly generated publishing workflows.
