@@ -456,6 +456,62 @@ test("release refuses conflicting branch and tag options", async (t) => {
   assert.match(result.stderr, /either --source-branch or --source-tag/);
 });
 
+test("guided release rejects missing or ambiguous refs before accepting a branch", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { repository, upstreamBare, pullRequest } = await createPullRequestReleaseRepository(directory);
+  command("git", ["--git-dir", upstreamBare, "update-ref", "refs/heads/v2.3.3", pullRequest.base.sha], directory);
+  const fake = await makeFakeTools(directory, { pullRequest });
+  const result = runCli(repository, ["release"], "42\nmissing\nv2.3.3\n2.x\n2.3.4\nn\n", fake.env);
+
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stderr, /No upstream branch or tag named missing/);
+  assert.match(result.stderr, /Both an upstream branch and tag are named v2\.3\.3/);
+  assert.match(result.stdout, /Rebase PR changes onto upstream\/2\.x/);
+});
+
+test("release refuses tags combined with prepared-branch options and missing tags", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { repository, pullRequest } = await createPullRequestReleaseRepository(directory);
+  const fake = await makeFakeTools(directory, { pullRequest });
+  const conflicting = runCli(repository, [
+    "release", "--source-tag", "v2.3.3", "--base-version", "2.3.3", "--publish-version", "2.3.4"
+  ], "", fake.env);
+  assert.notEqual(conflicting.status, 0);
+  assert.match(conflicting.stderr, /Use either --base-version/);
+  const missing = runCli(repository, [
+    "release", "--pr", "42", "--source-tag", "v0.0.1", "--publish-version", "2.3.4"
+  ], "", fake.env);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /couldn't find remote ref/);
+});
+
+test("release uses a tag that already contains the merged PR without replaying it", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { repository, upstreamBare, originBare, pullRequest, sourceSha } = await createPullRequestReleaseRepository(directory, { merged: true });
+  command("git", ["--git-dir", upstreamBare, "update-ref", "refs/tags/after-merge", sourceSha], directory);
+  const fake = await makeFakeTools(directory, { pullRequest });
+  const result = runCli(repository, [
+    "release", "--pr", "42", "--source-tag", "after-merge", "--publish-version", "2.3.4"
+  ], "\n\n", fake.env);
+
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /already merged into after-merge; using that tag/);
+  assert.equal(command("git", ["--git-dir", originBare, "rev-parse", "refs/heads/copilot/release-2.3.4^"], directory), sourceSha);
+});
+
+test("release refuses a merged PR without a merge commit for its target branch", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const { repository, pullRequest } = await createPullRequestReleaseRepository(directory, { merged: true });
+  const fake = await makeFakeTools(directory, {
+    pullRequest: { ...pullRequest, merge_commit_sha: null }
+  });
+  const result = runCli(repository, [
+    "release", "--pr", "42", "--source-branch", "main", "--publish-version", "2.3.4"
+  ], "", fake.env);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /no merge commit/);
+});
+
 test("release uses the source branch directly when the upstream PR is already merged there", async (t) => {
   const directory = await temporaryDirectory(t);
   const { repository, originBare, pullRequest, sourceSha } = await createPullRequestReleaseRepository(directory, { merged: true });
